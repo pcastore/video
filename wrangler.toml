@@ -2,3 +2,6 @@ name = "video"
 main = "video.js"
 compatibility_date = "2026-12-01"
 keep_vars = true
+[[kv_namespaces]]
+binding = "USERS"
+id = "7579946276"
