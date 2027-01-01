@@ -4,7 +4,7 @@
 //   ကျန်အားလုံး        -> Website API
 const NEEDED = {
   bot: ["BOT_TOKEN", "SECRET", "AZURE_KEY", "AZURE_REGION"],
-  web: ["FIREBASE_API_KEY", "ALLOWED_EMAIL", "ALLOW_ORIGIN", "SUPADATA_KEY", "GEMINI_KEY", "AZURE_KEY", "AZURE_REGION"],
+  web: ["ALLOWED_EMAIL", "ALLOW_ORIGIN", "SUPADATA_KEY", "GEMINI_KEY", "AZURE_KEY", "AZURE_REGION"],
 };
 const missing = (env, part) => NEEDED[part].filter((k) => !env[k]);
 
@@ -246,7 +246,7 @@ function tg(env, method, data) {
 // ==================================================
 const websiteApi = (() => {
 // Website backend (Cloudflare Worker)
-// Variables: FIREBASE_API_KEY, ALLOWED_EMAIL, SUPADATA_KEY, GEMINI_KEY, AZURE_KEY, AZURE_REGION, ALLOW_ORIGIN
+// Variables: ALLOWED_EMAIL, SUPADATA_KEY, GEMINI_KEY, AZURE_KEY, AZURE_REGION, ALLOW_ORIGIN
 const cors = (env) => ({
   "Access-Control-Allow-Origin": env.ALLOW_ORIGIN,
   "Access-Control-Allow-Headers": "Content-Type, Authorization",
@@ -273,14 +273,8 @@ return {
     if (request.method !== "POST") return reply("Not found", 404, "text/plain");
     if (request.headers.get("Origin") !== env.ALLOW_ORIGIN) return reply("Forbidden", 403, "text/plain");
     if (limited(request.headers.get("CF-Connecting-IP"))) return reply("ခဏနေမှ ပြန်စမ်းပါ", 429, "text/plain");
-    const idToken = (request.headers.get("Authorization") || "").replace("Bearer ", "");
-    const check = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${env.FIREBASE_API_KEY}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Referer: env.ALLOW_ORIGIN + "/" },
-      body: JSON.stringify({ idToken }),
-    });
-    const user = check.ok ? (await check.json()).users?.[0] : null;
-    if (!env.ALLOWED_EMAIL || user?.email !== env.ALLOWED_EMAIL)
+    const email = (request.headers.get("Authorization") || "").replace("Bearer ", "").trim().toLowerCase();
+    if (email !== env.ALLOWED_EMAIL.trim().toLowerCase())
       return reply("Login ဝင်ခွင့် မရှိပါ", 403, "text/plain");
 
     try {
