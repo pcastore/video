@@ -3,8 +3,8 @@
 //   /health?key=SECRET -> မထည့်ရသေးတဲ့ Variable စစ်ရန်
 //   ကျန်အားလုံး        -> Website API
 const NEEDED = {
-  bot: ["USERS", "BOT_TOKEN", "SECRET", "AZURE_KEY", "AZURE_REGION"],
-  web: ["USERS", "ALLOW_ORIGIN", "SUPADATA_KEY", "GEMINI_KEY", "AZURE_KEY", "AZURE_REGION"],
+  bot: ["USERS", "BOT_TOKEN", "SECRET", "GEMINI_KEY"],
+  web: ["USERS", "ALLOW_ORIGIN", "SUPADATA_KEY", "GEMINI_KEY"],
 };
 const missing = (env, part) => NEEDED[part].filter((k) => !env[k]);
 
@@ -26,30 +26,39 @@ export default {
   },
 };
 
+function geminiTts(env, text, voice, style) {
+  const part = { type: "text", text };
+  if (style) part.annotations = [{ type: "speech_metadata", style }];
+  return fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-goog-api-key": env.GEMINI_KEY },
+    body: JSON.stringify({
+      model: "gemini-3.8-flash-tts",
+      input: [{ type: "user_input", content: [part] }],
+      response_format: { type: "audio" },
+      generation_config: { speech_config: [{ voice }] },
+    }),
+  });
+}
+const audioData = (d) => d.steps?.flatMap((s) => s.content || []).filter((c) => c.type === "audio").pop()?.data;
+
 // ==================================================
 // အပိုင်း ၁: Telegram Bot
 // ==================================================
 const telegramBot = (() => {
-// Myanmar Text-to-Voice Telegram Bot (Cloudflare Worker + Azure Speech)
-// Variables: BOT_TOKEN, AZURE_KEY, AZURE_REGION, SECRET
-
-const NILAR = "my-MM-NilarNeural";
-const THIHA = "my-MM-ThihaNeural";
-const AVA = "en-US-AvaMultilingualNeural";
-const ANDREW = "en-US-AndrewMultilingualNeural";
+// Myanmar Text-to-Voice Telegram Bot (Cloudflare Worker + Gemini TTS)
+// Variables: BOT_TOKEN, GEMINI_KEY, SECRET
 
 // အသံပုံစံအသစ် ထည့်ချင်ရင် ဒီမှာ တစ်ကြောင်းထပ်ထည့်ပါ
 const VOICES = {
-  nilar:      { label: "👩 Nilar",       voice: NILAR, rate: "0%",   pitch: "0%" },
-  thiha:      { label: "👨 Thiha",       voice: THIHA, rate: "0%",   pitch: "0%" },
-  nilar_news: { label: "📰 Nilar News",  voice: NILAR, rate: "+8%",  pitch: "-3%" },
-  thiha_news: { label: "📰 Thiha News",  voice: THIHA, rate: "+8%",  pitch: "-3%" },
-  story_f:    { label: "📖 Story (F)",   voice: NILAR, rate: "-12%", pitch: "-2%" },
-  story_m:    { label: "📖 Story (M)",   voice: THIHA, rate: "-12%", pitch: "-6%" },
-  cartoon:    { label: "🧒 Cartoon",     voice: NILAR, rate: "+5%",  pitch: "+20%" },
-  deep:       { label: "🎙 Deep",        voice: THIHA, rate: "-5%",  pitch: "-18%" },
-  ava:        { label: "🧪 Ava (test)",  voice: AVA,    rate: "0%",  pitch: "0%" },
-  andrew:     { label: "🧪 Andrew (test)", voice: ANDREW, rate: "0%", pitch: "0%" },
+  nilar:      { label: "👩 Nilar",      voice: "Kore", style: "" },
+  thiha:      { label: "👨 Thiha",      voice: "Puck", style: "" },
+  nilar_news: { label: "📰 Nilar News", voice: "Kore", style: "clear news anchor, slightly fast" },
+  thiha_news: { label: "📰 Thiha News", voice: "Puck", style: "clear news anchor, slightly fast" },
+  story_f:    { label: "📖 Story (F)",  voice: "Kore", style: "warm storyteller, speaking slowly" },
+  story_m:    { label: "📖 Story (M)",  voice: "Puck", style: "warm storyteller, speaking slowly" },
+  cartoon:    { label: "🧒 Cartoon",    voice: "Leda", style: "playful cartoon character, high pitch" },
+  deep:       { label: "🎙 Deep",       voice: "Charon", style: "deep low pitch, calm" },
 };
 
 const MAX_CHARS = 1500;
@@ -86,6 +95,9 @@ return {
         { command: "id", description: "Telegram ID" },
       ];
       await tg(env, "setMyCommands", { commands });
+      if (env.ALLOW_ORIGIN) {
+        await tg(env, "setChatMenuButton", { menu_button: { type: "web_app", text: "App", web_app: { url: env.ALLOW_ORIGIN } } });
+      }
       if (env.ADMIN_ID) {
         await tg(env, "setMyCommands", {
           commands: [...commands, { command: "users", description: "User စာရင်း" }],
@@ -187,7 +199,7 @@ async function decide(env, cb) {
     await env.USERS.put("tg:" + id, JSON.stringify({ ...user, status: "ok" }));
     result = "ခွင့်ပြုပြီး";
     await say(env, id, "ဝင်ခွင့်ရပါပြီ။ Web မှာ " + user.email + " နဲ့ Login ဝင်ပါ။",
-      env.ALLOW_ORIGIN && [[{ text: "Web ဖွင့်မယ်", url: env.ALLOW_ORIGIN, style: "primary" }]]);
+      env.ALLOW_ORIGIN && [[{ text: "App ဖွင့်မယ်", web_app: { url: env.ALLOW_ORIGIN }, style: "primary" }]]);
   } else {
     if ((await env.USERS.get("mail:" + user.email)) === id) await env.USERS.delete("mail:" + user.email);
     await env.USERS.delete("tg:" + id);
@@ -215,7 +227,6 @@ async function listUsers(env, chat_id) {
 // ---------- Rich Message ----------
 const MAIN = ["nilar", "thiha"];
 const STYLES = ["nilar_news", "thiha_news", "story_f", "story_m", "cartoon", "deep"];
-const TEST = ["ava", "andrew"];
 
 const para = (text) => ({ type: "paragraph", text });
 const heading = (text) => ({ type: "heading", text, size: 4 });
@@ -259,7 +270,6 @@ function menuBlocks(text) {
     table(["စာလုံးရေ", "အများဆုံး"], [[String(text.length), String(MAX_CHARS)]]),
     ...buttonRows(MAIN, "primary"),
     details("🎭 အသံပုံစံ ထပ်ကြည့်ရန်", buttonRows(STYLES, "success")),
-    details("🧪 စမ်းသပ်အသံများ", buttonRows(TEST, "danger")),
   ];
 }
 
@@ -294,39 +304,19 @@ async function sendRich(env, chat_id, blocks, reply_to, markup) {
   await tg(env, "sendMessage", { chat_id, text: "Message ပြမရပါ: " + error.slice(0, 500), ...extra });
 }
 
-function escapeXml(s) {
-  return s.replace(/[<>&'"]/g, (c) =>
-    ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", "'": "&apos;", '"': "&quot;" }[c]));
-}
-
 async function speak(env, chat_id, text, v) {
-  const lang = v.voice.startsWith("my-MM") ? "my-MM" : "en-US";
-  let body = `<prosody rate="${v.rate}" pitch="${v.pitch}">${escapeXml(text)}</prosody>`;
-  if (lang === "en-US") body = `<lang xml:lang="my-MM">${body}</lang>`;
-
-  const ssml = `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${lang}"><voice name="${v.voice}">${body}</voice></speak>`;
-
-  const res = await fetch(`https://${env.AZURE_REGION}.tts.speech.microsoft.com/cognitiveservices/v1`, {
-    method: "POST",
-    headers: {
-      "Ocp-Apim-Subscription-Key": env.AZURE_KEY,
-      "Content-Type": "application/ssml+xml",
-      "X-Microsoft-OutputFormat": "ogg-48khz-16bit-mono-opus",
-      "User-Agent": "mm-tts-bot",
-    },
-    body: ssml,
-  });
-
-  if (!res.ok) {
-    const why = res.status === 429 ? "ခဏနေမှ ပြန်စမ်းပါ" : "Key/Region စစ်ပါ";
-    return tg(env, "sendMessage", { chat_id, text: `အသံထုတ်မရပါ (${res.status}) - ${why}` });
+  const res = await geminiTts(env, text, v.voice, v.style);
+  const data = res.ok ? audioData(await res.json()) : null;
+  if (!data) {
+    const why = res.status === 429 ? "အခမဲ့ limit ပြည့်နေပါတယ်၊ နောက်မှ စမ်းပါ" : "GEMINI_KEY စစ်ပါ";
+    return say(env, chat_id, `အသံထုတ်မရပါ (${res.status}) - ${why}`);
   }
-
+  const bytes = Uint8Array.fromBase64 ? Uint8Array.fromBase64(data) : Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
   const form = new FormData();
   form.append("chat_id", String(chat_id));
   form.append("caption", v.label);
-  form.append("voice", new Blob([await res.arrayBuffer()], { type: "audio/ogg" }), "voice.ogg");
-  await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendVoice`, { method: "POST", body: form });
+  form.append("document", new Blob([bytes], { type: "audio/wav" }), "voice.wav");
+  await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendDocument`, { method: "POST", body: form });
 }
 
 function tg(env, method, data) {
@@ -343,7 +333,7 @@ function tg(env, method, data) {
 // ==================================================
 const websiteApi = (() => {
 // Website backend (Cloudflare Worker)
-// Variables: ALLOWED_EMAIL, SUPADATA_KEY, GEMINI_KEY, AZURE_KEY, AZURE_REGION, ALLOW_ORIGIN
+// Variables: ALLOWED_EMAIL, SUPADATA_KEY, GEMINI_KEY, GEMINI_KEY, ALLOW_ORIGIN
 const cors = (env) => ({
   "Access-Control-Allow-Origin": env.ALLOW_ORIGIN,
   "Access-Control-Allow-Headers": "Content-Type, Authorization",
@@ -362,6 +352,24 @@ function limited(ip) {
 }
 const VIDEO = /^https:\/\/((www\.|m\.)?youtube\.com|youtu\.be|(www\.|vm\.|vt\.)?tiktok\.com)\//;
 
+// Telegram Mini App initData စစ်ခြင်း
+async function telegramUser(env, initData) {
+  const params = new URLSearchParams(initData);
+  const hash = params.get("hash");
+  params.delete("hash");
+  if (!hash || !env.BOT_TOKEN) return null;
+  const enc = new TextEncoder();
+  const hmac = async (key, data) => {
+    const k = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    return new Uint8Array(await crypto.subtle.sign("HMAC", k, enc.encode(data)));
+  };
+  const check = [...params].map(([k, v]) => k + "=" + v).sort().join("\n");
+  const sign = await hmac(await hmac(enc.encode("WebAppData"), env.BOT_TOKEN), check);
+  if ([...sign].map((b) => b.toString(16).padStart(2, "0")).join("") !== hash) return null;
+  if (Date.now() / 1000 - Number(params.get("auth_date")) > 86400) return null;
+  try { return JSON.parse(params.get("user")); } catch { return null; }
+}
+
 return {
   async fetch(request, env) {
     const reply = (body, status = 200, type = "application/json") =>
@@ -371,14 +379,40 @@ return {
     if (request.method !== "POST") return reply("Not found", 404, "text/plain");
     if (request.headers.get("Origin") !== env.ALLOW_ORIGIN) return reply("Forbidden", 403, "text/plain");
     if (limited(request.headers.get("CF-Connecting-IP"))) return reply("ခဏနေမှ ပြန်စမ်းပါ", 429, "text/plain");
+    const body = await request.json().catch(() => ({}));
+    if (body.action === "tglogin") {
+      const user = await telegramUser(env, String(body.initData || ""));
+      if (!user) return reply("Telegram အချက်အလက် မမှန်ပါ", 403, "text/plain");
+      const record = await env.USERS.get("tg:" + user.id, "json");
+      if (record?.status !== "ok") return reply("ဝင်ခွင့် မရသေးပါ။ Bot ကို သင့် Email ပို့ပါ", 403, "text/plain");
+      return reply(JSON.stringify({ email: record.email, name: user.first_name, photo: user.photo_url || "" }));
+    }
     const email = (request.headers.get("Authorization") || "").replace("Bearer ", "").trim().toLowerCase();
     const allowed = (env.ALLOWED_EMAIL || "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
     if (!email || (!allowed.includes(email) && !(await env.USERS.get("mail:" + email))))
       return reply("Login ဝင်ခွင့် မရှိပါ", 403, "text/plain");
 
     try {
-      const { action, url, jobId, text = "", lang, voice, pin } = await request.json();
+      const { action, url, jobId, text = "", lang, voice, pin } = body;
       if (action === "ping") return reply('{"ok":true}');
+      if (action === "keys") {
+        const check = async (name, url, headers) => {
+          try {
+            const r = await fetch(url, { headers, signal: AbortSignal.timeout(10000) });
+            const d = await r.json().catch(() => ({}));
+            const note = r.ok ? (d.maxCredits != null ? `credit ${d.usedCredits}/${d.maxCredits}` : "") : "error " + r.status;
+            return { name, ok: r.ok, note };
+          } catch { return { name, ok: false, note: "ချိတ်မရပါ" }; }
+        };
+        const model = "https://generativelanguage.googleapis.com/v1beta/models/";
+        const gemini = { "x-goog-api-key": env.GEMINI_KEY };
+        return reply(JSON.stringify(await Promise.all([
+          check("Gemini ဘာသာပြန်", model + (env.GEMINI_MODEL || "gemini-3.8-flash"), gemini),
+          check("Gemini အသံ", model + "gemini-3.8-flash-tts", gemini),
+          check("Supadata", "https://api.supadata.ai/v1/me", { "x-api-key": env.SUPADATA_KEY }),
+          check("Telegram Bot", `https://api.telegram.org/bot${env.BOT_TOKEN}/getMe`, {}),
+        ])));
+      }
       if (action === "pin") {
         const ip = request.headers.get("CF-Connecting-IP");
         const now = Date.now();
@@ -428,20 +462,9 @@ return {
       }
 
       if (action === "voice") {
-        const name = voice === "my-MM-ThihaNeural" ? voice : "my-MM-NilarNeural";
-        const safe = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-        const r = await fetch(`https://${env.AZURE_REGION}.tts.speech.microsoft.com/cognitiveservices/v1`, {
-          method: "POST",
-          headers: {
-            "Ocp-Apim-Subscription-Key": env.AZURE_KEY,
-            "Content-Type": "application/ssml+xml",
-            "X-Microsoft-OutputFormat": "audio-24khz-96kbitrate-mono-mp3",
-            "User-Agent": "video-voice-studio",
-          },
-          body: `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="my-MM"><voice name="${name}">${safe}</voice></speak>`,
-        });
-        if (!r.ok) return reply("Azure error " + r.status, 502, "text/plain");
-        return reply(r.body, 200, "audio/mpeg");
+        const r = await geminiTts(env, text, voice === "my-MM-ThihaNeural" ? "Puck" : "Kore");
+        if (!r.ok) return reply(r.status === 429 ? "အခမဲ့ limit ပြည့်နေပါတယ်" : "Gemini error " + r.status, 502, "text/plain");
+        return reply(r.body);
       }
       return reply("Unknown action", 400, "text/plain");
     } catch (e) {
