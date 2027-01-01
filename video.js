@@ -3,8 +3,8 @@
 //   /health?key=SECRET -> မထည့်ရသေးတဲ့ Variable စစ်ရန်
 //   ကျန်အားလုံး        -> Website API
 const NEEDED = {
-  bot: ["BOT_TOKEN", "SECRET", "AZURE_KEY", "AZURE_REGION"],
-  web: ["ALLOWED_EMAIL", "ALLOW_ORIGIN", "SUPADATA_KEY", "GEMINI_KEY", "AZURE_KEY", "AZURE_REGION"],
+  bot: ["USERS", "BOT_TOKEN", "SECRET", "AZURE_KEY", "AZURE_REGION"],
+  web: ["USERS", "ALLOW_ORIGIN", "SUPADATA_KEY", "GEMINI_KEY", "AZURE_KEY", "AZURE_REGION"],
 };
 const missing = (env, part) => NEEDED[part].filter((k) => !env[k]);
 
@@ -16,7 +16,7 @@ export default {
         return new Response("Forbidden", { status: 403 });
       return Response.json({ botMissing: missing(env, "bot"), webMissing: missing(env, "web") });
     }
-    const isBot = url.pathname === "/setup" || url.pathname === "/webhook";
+    const isBot = url.pathname === "/bot" || url.pathname === "/setup" || url.pathname === "/webhook";
     const lack = missing(env, isBot ? "bot" : "web");
     if (lack.length) {
       console.log("Missing variables: " + lack.join(", "));
@@ -67,6 +67,11 @@ return {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
+    if (url.pathname === "/bot") {
+      const me = await (await tg(env, "getMe", {})).json();
+      return me.ok ? Response.redirect("https://t.me/" + me.result.username + "?start=web", 302) : new Response("Bot error", { status: 502 });
+    }
+
     // Browser ကနေ တစ်ခါဖွင့်ပြီး webhook ချိတ်ရန်
     if (url.pathname === "/setup") {
       if (url.searchParams.get("key") !== env.SECRET) return new Response("Forbidden", { status: 403 });
@@ -75,6 +80,18 @@ return {
         secret_token: env.SECRET,
         allowed_updates: ["message", "callback_query"],
       });
+      const commands = [
+        { command: "start", description: "စတင်ရန်" },
+        { command: "status", description: "ဝင်ခွင့် အခြေအနေ" },
+        { command: "id", description: "Telegram ID" },
+      ];
+      await tg(env, "setMyCommands", { commands });
+      if (env.ADMIN_ID) {
+        await tg(env, "setMyCommands", {
+          commands: [...commands, { command: "users", description: "User စာရင်း" }],
+          scope: { type: "chat", chat_id: Number(env.ADMIN_ID) },
+        });
+      }
       return new Response(await res.text());
     }
 
@@ -93,6 +110,19 @@ async function handle(update, env) {
 
   if (msg && msg.text) {
     const chat_id = msg.chat.id;
+    if (msg.chat.type !== "private") return;
+    const text = msg.text.trim();
+    if (text === "/id") return say(env, chat_id, "Telegram ID: " + chat_id);
+    const me = await env.USERS.get("tg:" + chat_id, "json");
+    const admin = isAdmin(env, chat_id);
+    if (text === "/users" && admin) return listUsers(env, chat_id);
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text)) return request(env, msg, text.toLowerCase(), me);
+    if (text === "/status" || text === "/start web") {
+      return say(env, chat_id, !me ? "ဝင်ခွင့်တောင်းရန် သင့် Email ကို ပို့ပါ။"
+        : me.email + (me.status === "ok" ? " : ခွင့်ပြုပြီး" : " : Admin ကို စောင့်နေပါတယ်"));
+    }
+    if (text === "/start") await say(env, chat_id, "Web ဝင်ခွင့်တောင်းရန် သင့် Email ကို ပို့ပါ။");
+    else if (!admin && me?.status !== "ok") return say(env, chat_id, "ဝင်ခွင့် မရသေးပါ။ သင့် Email ကို ပို့ပါ။");
     if (msg.text.startsWith("/") || msg.text === KB_HELP) {
       return sendRich(env, chat_id, helpBlocks(), null, MENU);
     }
@@ -105,6 +135,11 @@ async function handle(update, env) {
 
   const cb = update.callback_query;
   if (cb) {
+    if (/^(ok|no|rm):\d+$/.test(cb.data)) return decide(env, cb);
+    const who = cb.message.chat.id;
+    if (!isAdmin(env, who) && (await env.USERS.get("tg:" + who, "json"))?.status !== "ok") {
+      return tg(env, "answerCallbackQuery", { callback_query_id: cb.id, text: "ဝင်ခွင့် မရှိပါ" });
+    }
     await tg(env, "answerCallbackQuery", { callback_query_id: cb.id, text: "အသံထုတ်နေပါတယ်..." });
     const chat_id = cb.message.chat.id;
     const text = cb.message.reply_to_message?.text;
@@ -112,6 +147,68 @@ async function handle(update, env) {
       return sendRich(env, chat_id, [para("စာကို ပြန်ပို့ပေးပါ။")]);
     }
     await speak(env, chat_id, text, VOICES[cb.data]);
+  }
+}
+
+// ---------- ဝင်ခွင့် ----------
+function isAdmin(env, id) {
+  return String(env.ADMIN_ID || "").trim() === String(id);
+}
+function say(env, chat_id, text, buttons) {
+  return tg(env, "sendMessage", { chat_id, text, ...(buttons && { reply_markup: { inline_keyboard: buttons } }) });
+}
+
+async function request(env, msg, email, me) {
+  const id = msg.chat.id;
+  if (!env.ADMIN_ID) return say(env, id, "Admin မသတ်မှတ်ရသေးပါ။");
+  if (me?.status === "ok") return say(env, id, "ခွင့်ပြုပြီးသားပါ: " + me.email);
+  if (me?.email === email) return say(env, id, "Admin ကို စောင့်ပါ။");
+  if (email.length > 100 || (await env.USERS.get("mail:" + email))) return say(env, id, "ဒီ Email ကို သုံးလို့မရပါ။");
+  const name = [msg.from.first_name, msg.from.last_name].filter(Boolean).join(" ") + (msg.from.username ? " @" + msg.from.username : "");
+  await env.USERS.put("tg:" + id, JSON.stringify({ email, name, status: "wait" }));
+  await say(env, env.ADMIN_ID, `ဝင်ခွင့်တောင်းဆိုမှု\n${name}\nID: ${id}\n${email}`, [[
+    { text: "ခွင့်ပြုမယ်", callback_data: "ok:" + id, style: "success" },
+    { text: "ငြင်းမယ်", callback_data: "no:" + id, style: "danger" },
+  ]]);
+  return say(env, id, "Admin ဆီ ပို့ပြီးပါပြီ။ ခွင့်ပြုရင် အကြောင်းကြားပါမယ်။");
+}
+
+async function decide(env, cb) {
+  const answer = (text) => tg(env, "answerCallbackQuery", { callback_query_id: cb.id, text });
+  if (!isAdmin(env, cb.from.id)) return answer("Admin သာ ရပါတယ်");
+  const [action, id] = cb.data.split(":");
+  const user = await env.USERS.get("tg:" + id, "json");
+  if (!user || (action !== "rm" && user.status === "ok")) return answer("လုပ်ပြီးသား ဖြစ်ပါတယ်");
+  let result;
+  if (action === "ok") {
+    const owner = await env.USERS.get("mail:" + user.email);
+    if (owner && owner !== id) return answer("Email ကို အခြားသူ သုံးထားပါတယ်");
+    await env.USERS.put("mail:" + user.email, id);
+    await env.USERS.put("tg:" + id, JSON.stringify({ ...user, status: "ok" }));
+    result = "ခွင့်ပြုပြီး";
+    await say(env, id, "ဝင်ခွင့်ရပါပြီ။ Web မှာ " + user.email + " နဲ့ Login ဝင်ပါ။",
+      env.ALLOW_ORIGIN && [[{ text: "Web ဖွင့်မယ်", url: env.ALLOW_ORIGIN, style: "primary" }]]);
+  } else {
+    if ((await env.USERS.get("mail:" + user.email)) === id) await env.USERS.delete("mail:" + user.email);
+    await env.USERS.delete("tg:" + id);
+    result = action === "no" ? "ငြင်းပြီး" : "ဖျက်ပြီး";
+    await say(env, id, action === "no" ? "ဝင်ခွင့် မရပါ။" : "ဝင်ခွင့် ရုပ်သိမ်းလိုက်ပါပြီ။");
+  }
+  await answer(result);
+  return tg(env, "editMessageText", { chat_id: cb.message.chat.id, message_id: cb.message.message_id, text: `${user.name}\n${user.email}\n${result}` });
+}
+
+async function listUsers(env, chat_id) {
+  const { keys } = await env.USERS.list({ prefix: "tg:", limit: 50 });
+  if (!keys.length) return say(env, chat_id, "User မရှိသေးပါ။");
+  for (const { name: key } of keys) {
+    const user = await env.USERS.get(key, "json");
+    if (!user) continue;
+    const id = key.slice(3);
+    const buttons = user.status === "ok"
+      ? [{ text: "ဖျက်မယ်", callback_data: "rm:" + id, style: "danger" }]
+      : [{ text: "ခွင့်ပြုမယ်", callback_data: "ok:" + id, style: "success" }, { text: "ငြင်းမယ်", callback_data: "no:" + id, style: "danger" }];
+    await say(env, chat_id, `${user.name}\n${user.email}`, [buttons]);
   }
 }
 
@@ -275,8 +372,8 @@ return {
     if (request.headers.get("Origin") !== env.ALLOW_ORIGIN) return reply("Forbidden", 403, "text/plain");
     if (limited(request.headers.get("CF-Connecting-IP"))) return reply("ခဏနေမှ ပြန်စမ်းပါ", 429, "text/plain");
     const email = (request.headers.get("Authorization") || "").replace("Bearer ", "").trim().toLowerCase();
-    const allowed = env.ALLOWED_EMAIL.split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
-    if (!allowed.includes(email))
+    const allowed = (env.ALLOWED_EMAIL || "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
+    if (!email || (!allowed.includes(email) && !(await env.USERS.get("mail:" + email))))
       return reply("Login ဝင်ခွင့် မရှိပါ", 403, "text/plain");
 
     try {
