@@ -253,6 +253,7 @@ const cors = (env) => ({
 });
 
 const hits = new Map();
+const pinTries = new Map();
 // IP တစ်ခုကို တစ်မိနစ် အကြိမ် 30 (Worker instance အလိုက်သာ)
 function limited(ip) {
   const now = Date.now();
@@ -274,12 +275,25 @@ return {
     if (request.headers.get("Origin") !== env.ALLOW_ORIGIN) return reply("Forbidden", 403, "text/plain");
     if (limited(request.headers.get("CF-Connecting-IP"))) return reply("ခဏနေမှ ပြန်စမ်းပါ", 429, "text/plain");
     const email = (request.headers.get("Authorization") || "").replace("Bearer ", "").trim().toLowerCase();
-    if (email !== env.ALLOWED_EMAIL.trim().toLowerCase())
+    const allowed = env.ALLOWED_EMAIL.split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
+    if (!allowed.includes(email))
       return reply("Login ဝင်ခွင့် မရှိပါ", 403, "text/plain");
 
     try {
-      const { action, url, jobId, text = "", lang, voice } = await request.json();
+      const { action, url, jobId, text = "", lang, voice, pin } = await request.json();
       if (action === "ping") return reply('{"ok":true}');
+      if (action === "pin") {
+        const ip = request.headers.get("CF-Connecting-IP");
+        const now = Date.now();
+        const tries = (pinTries.get(ip) || []).filter((t) => now - t < 900000);
+        if (tries.length >= 5) return reply("၁၅ မိနစ်နေမှ ပြန်စမ်းပါ", 429, "text/plain");
+        if (!env.LINK_PIN || pin !== String(env.LINK_PIN).trim()) {
+          pinTries.set(ip, [...tries, now]);
+          return reply("PIN မှားနေပါတယ်", 403, "text/plain");
+        }
+        pinTries.delete(ip);
+        return reply('{"ok":true}');
+      }
       if (action === "transcript" && !VIDEO.test(url || ""))
         return reply("YouTube / TikTok link သာ ရပါတယ်", 400, "text/plain");
       if (action === "job" && !/^[\w-]{1,100}$/.test(jobId || ""))
